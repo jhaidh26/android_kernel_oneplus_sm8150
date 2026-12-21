@@ -10,7 +10,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio zip zstd libarchive-tools curl git python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio zip zstd libarchive-tools patchelf device-tree-compiler curl git python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
       - name: Clone crDroid 17.0 Kernel Source
         run: |
@@ -22,6 +22,7 @@ jobs:
           curl -LO "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
           chmod +x antman
           ./antman -S
+          ./antman --patch=glibc
 
       - name: Build Kernel & Modules
         run: |
@@ -31,9 +32,14 @@ jobs:
             printf '#!/bin/sh\ncase "$1" in\nbinutils) echo 2.25.0 ;;\ngcc) echo 5.1.0 ;;\nllvm) echo 11.0.0 ;;\nesac\n' > scripts/min-tool-version.sh
             chmod +x scripts/min-tool-version.sh
           fi
-          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          echo "=== PM8150.DTSI ==="
+          sed -n '1,25p' arch/arm64/boot/dts/18821/pm8150.dtsi
+          echo "=== MAKEFILE.DTBO ==="
+          cat scripts/Makefile.dtbo
+          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 DTC_EXT=/usr/bin/dtc CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
           make $MAKE_ARGS vendor/sm8150-perf_defconfig
-          make -j$(nproc) $MAKE_ARGS Image.gz dtbs modules
+          make -j$(nproc) $MAKE_ARGS dtbs
+          make -j$(nproc) $MAKE_ARGS Image.gz modules
 
       - name: Collect Output Files
         run: |
