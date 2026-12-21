@@ -27,14 +27,13 @@ jobs:
         run: |
           export PATH="$PWD/clang/bin:$PATH"
           cd kernel
-          make O=out ARCH=arm64 vendor/sm8150-perf_defconfig
-          make -j$(nproc) O=out ARCH=arm64 \
-            CC=clang \
-            LLVM=1 \
-            LLVM_IAS=1 \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            Image.gz dtbs modules
+          if [ ! -f scripts/min-tool-version.sh ]; then
+            printf '#!/bin/sh\ncase "$1" in\nbinutils) echo 2.25.0 ;;\ngcc) echo 5.1.0 ;;\nllvm) echo 11.0.0 ;;\nesac\n' > scripts/min-tool-version.sh
+            chmod +x scripts/min-tool-version.sh
+          fi
+          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          make $MAKE_ARGS vendor/sm8150-perf_defconfig
+          make -j$(nproc) $MAKE_ARGS Image.gz dtbs modules
 
       - name: Collect Output Files
         run: |
