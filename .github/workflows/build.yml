@@ -1,57 +1,19 @@
-name: Build OnePlus 7T Kernel (17.0 Default)
+name: Check Kernel Configs (Fast 15s)
 
 on:
   workflow_dispatch:
 
 jobs:
-  build:
+  check:
     runs-on: ubuntu-24.04
     steps:
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio zip zstd libarchive-tools patchelf device-tree-compiler curl git python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
-
-      - name: Clone crDroid 17.0 Kernel Source
+      - name: Clone & Inspect Configs
         run: |
           git clone --depth=1 -b 17.0 https://github.com/crdroidandroid/android_kernel_oneplus_sm8150.git kernel
-
-      - name: Download Neutron Clang
-        run: |
-          mkdir -p clang && cd clang
-          curl -LO "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
-          chmod +x antman
-          ./antman -S
-          ./antman --patch=glibc
-
-      - name: Build Kernel & Modules
-        run: |
-          export PATH="$PWD/clang/bin:$PATH"
           cd kernel
-          if [ ! -f scripts/min-tool-version.sh ]; then
-            printf '#!/bin/sh\ncase "$1" in\nbinutils) echo 2.25.0 ;;\ngcc) echo 5.1.0 ;;\nllvm) echo 11.0.0 ;;\nesac\n' > scripts/min-tool-version.sh
-            chmod +x scripts/min-tool-version.sh
-          fi
-          echo "=== PM8150.DTSI ==="
-          sed -n '1,25p' arch/arm64/boot/dts/18821/pm8150.dtsi
-          echo "=== MAKEFILE.DTBO ==="
-          cat scripts/Makefile.dtbo
-          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 DTC_EXT=/usr/bin/dtc CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
-          make $MAKE_ARGS vendor/sm8150-perf_defconfig
-          make -j$(nproc) $MAKE_ARGS dtbs
-          make -j$(nproc) $MAKE_ARGS Image.gz modules
-
-      - name: Collect Output Files
-        run: |
-          mkdir -p release
-          cp kernel/out/arch/arm64/boot/Image.gz release/
-          find kernel/out/arch/arm64/boot/dts -name "*.dtb" | sort | xargs cat > release/dtb
-          find kernel/out -name "*.ko" -exec cp {} release/ \;
-          clang/bin/llvm-strip --strip-debug release/*.ko || true
-          ls -lh release/
-
-      - name: Upload Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: OP7T-17.0-Kernel-Default
-          path: release/
+          echo "=== CONFIGS ==="
+          ls -la arch/arm64/configs/ arch/arm64/configs/vendor/ 2>/dev/null
+          echo "=== OPLUS_ENV ==="
+          cat OplusKernelEnvConfig.mk 2>/dev/null
+          echo "=== MAKEFILE_OPLUS ==="
+          grep -rnE "pmicwd|kpdpwr|project_info|smb5|smblib|switch_headset" drivers/input/misc/Makefile drivers/power/supply/qcom/Makefile drivers/soc/ techpack/audio/ 2>/dev/null | head -n 30
