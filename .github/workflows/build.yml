@@ -35,21 +35,24 @@ jobs:
             printf '#!/bin/sh\ncase "$1" in\nbinutils) echo 2.25.0 ;;\ngcc) echo 5.1.0 ;;\nllvm) echo 11.0.0 ;;\nesac\n' > scripts/min-tool-version.sh
             chmod +x scripts/min-tool-version.sh
           fi
-          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 DTC_EXT=/usr/bin/dtc CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 STRIP=llvm-strip DTC_EXT=/usr/bin/dtc CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
           make $MAKE_ARGS vendor/sm8150-perf_defconfig
           ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/oplus.config
+          ./scripts/config --file out/.config --disable MODULE_SIG_FORCE
           make $MAKE_ARGS olddefconfig
-          grep LOCALVERSION out/.config
+          grep -E "LOCALVERSION|MODULE_SIG" out/.config
           make -j$(nproc) $MAKE_ARGS Image.gz dtbs modules
+          rm -rf ../mod_out && mkdir -p ../mod_out
+          make $MAKE_ARGS INSTALL_MOD_PATH=../mod_out INSTALL_MOD_STRIP=1 modules_install
 
       - name: Collect Output Files
         run: |
           mkdir -p release
           cp kernel/out/arch/arm64/boot/Image.gz release/
           find kernel/out/arch/arm64/boot/dts -name "*.dtb" | sort | xargs cat > release/dtb
-          find kernel/out -name "*.ko" -exec cp {} release/ \;
-          clang/bin/llvm-strip --strip-debug release/*.ko || true
+          find mod_out -name "*.ko" -exec cp {} release/ \;
           ls -lh release/
+          tail -c 40 release/wlan.ko | grep -ao "Module signature appended" || echo "No sig (SIG_FORCE disabled)"
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
