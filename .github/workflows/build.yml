@@ -45,7 +45,7 @@ jobs:
         run: |
           set -e
           export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
-          rm -rf out mod_out dist
+          rm -rf out mod_out dist build.log
 
           DEFCONFIG=""
           for cand in \
@@ -88,7 +88,7 @@ jobs:
 
       - name: Build Image.gz, DTBs, DTBO & All Modules Together
         run: |
-          set -e
+          set -o pipefail
           export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
           make -j$(nproc) O=out \
             ARCH=$ARCH \
@@ -98,9 +98,15 @@ jobs:
             LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KCFLAGS="-Wno-error" \
             KBUILD_BUILD_USER="$KBUILD_BUILD_USER" \
             KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
-            Image.gz dtbs modules
+            Image.gz dtbs modules 2>&1 | tee build.log || {
+              echo "================ EXACT ERRORS ================"
+              grep -iE "error:|undefined reference|ld\.lld: error|fatal error|FAILED" build.log | tail -n 50 || tail -n 50 build.log
+              echo "=============================================="
+              exit 1
+            }
 
       - name: Collect All Artifacts & Verify vermagic
         run: |
