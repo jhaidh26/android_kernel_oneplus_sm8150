@@ -1,65 +1,109 @@
-name: Build OnePlus 7T Kernel (JIHAD 17.0)
+name: Build OP7T-17.0-JIHAD-Kernel
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+env:
+  KERNEL_NAME: "OP7T-17.0-JIHAD-Kernel"
+  LOCALVERSION: "-JIHAD-ColorOS17-OnePlus-7T"
+  DEFCONFIG: "sm8150-perf_defconfig"   # আপনার রিপোর আসল defconfig নাম এখানে বসান (যেমন: hotdogb_defconfig বা sm8150-perf_defconfig)
+  ARCH: "arm64"
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
+
     steps:
-      - name: Checkout My Fork
+      - name: Checkout Kernel Source
         uses: actions/checkout@v4
         with:
-          path: kernel
+          fetch-depth: 1
 
-      - name: Install build dependencies
+      - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio zip zstd libarchive-tools patchelf device-tree-compiler curl git python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
+            git libelf-dev libncurses5-dev libssl-dev llvm lld make python3 rsync unzip zip
 
       - name: Download Neutron Clang
         run: |
-          mkdir -p clang && cd clang
+          mkdir -p "$HOME/toolchains/neutron-clang"
+          cd "$HOME/toolchains/neutron-clang"
           curl -LO "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
           chmod +x antman
-          ./antman -S
-          ./antman --patch=glibc
+          ./antman -S=latest
 
-      - name: Build Kernel & Modules
+      - name: Clean & Configure Kernel (Single Clean Build)
         run: |
-          export PATH="$PWD/clang/bin:$PATH"
-          export KBUILD_BUILD_USER="dev-JIHAD"
-          export KBUILD_BUILD_HOST="hotdogb"
-          cd kernel
-          if [ ! -f scripts/min-tool-version.sh ]; then
-            printf '#!/bin/sh\ncase "$1" in\nbinutils) echo 2.25.0 ;;\ngcc) echo 5.1.0 ;;\nllvm) echo 11.0.0 ;;\nesac\n' > scripts/min-tool-version.sh
-            chmod +x scripts/min-tool-version.sh
+          export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
+          rm -rf out mod_out dist
+
+          make O=out ARCH=$ARCH CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 $DEFCONFIG
+
+          # আপনার নামে vermagic সেট করা এবং modversions CRC মিসম্যাচ বন্ধ করা
+          scripts/config --file out/.config \
+            --set-str CONFIG_LOCALVERSION "$LOCALVERSION" \
+            --disable CONFIG_LOCALVERSION_AUTO \
+            --disable CONFIG_MODVERSIONS
+
+          make O=out ARCH=$ARCH CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 olddefconfig
+
+      - name: Build Image.gz, DTBs, and Modules Together
+        run: |
+          export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
+          make -j$(nproc) O=out \
+            ARCH=$ARCH \
+            CC=clang \
+            LD=ld.lld \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            Image.gz dtbs modules
+
+      - name: Install & Collect Modules + Images into dist/
+        run: |
+          export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
+          mkdir -p mod_out dist
+
+          make -j$(nproc) O=out \
+            ARCH=$ARCH \
+            INSTALL_MOD_PATH="$(pwd)/mod_out" \
+            INSTALL_MOD_STRIP=1 \
+            modules_install
+
+          # মূল কার্নেল ইমেজ ও dtb কপি
+          cp -f out/arch/arm64/boot/Image.gz dist/Image.gz
+          find out/arch/arm64/boot/dts -name "*.dtb" -exec cp -f {} dist/ \; 2>/dev/null || true
+
+          # qca_cld3_wlan.ko / wlan.ko এবং gspca_main.ko কপি (একই বিল্ড থেকে)
+          WLAN_KO=$(find out mod_out -type f \( -name "qca_cld3_wlan.ko" -o -name "wlan.ko" \) | head -n 1)
+          if [ -n "$WLAN_KO" ]; then
+            cp -f "$WLAN_KO" dist/wlan.ko
+            echo "Copied WLAN module: $WLAN_KO"
+          else
+            echo "ERROR: wlan.ko / qca_cld3_wlan.ko not found!"
+            exit 1
           fi
-          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 STRIP=llvm-strip DTC_EXT=/usr/bin/dtc CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
-          make $MAKE_ARGS vendor/sm8150-perf_defconfig
-          ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/oplus.config
-          ./scripts/config --file out/.config --disable MODULE_SIG_FORCE
-          ./scripts/config --file out/.config --disable MODULE_SIG
-          ./scripts/config --file out/.config --disable MODVERSIONS
-          make $MAKE_ARGS olddefconfig
-          grep -E "LOCALVERSION|MODULE_SIG|MODVERSIONS" out/.config
-          make -j$(nproc) $MAKE_ARGS Image.gz dtbs modules
-          rm -rf ../mod_out && mkdir -p ../mod_out
-          make $MAKE_ARGS INSTALL_MOD_PATH=../mod_out modules_install
 
-      - name: Collect Output Files
-        run: |
-          mkdir -p release
-          cp kernel/out/arch/arm64/boot/Image.gz release/
-          find kernel/out/arch/arm64/boot/dts -name "*.dtb" | sort | xargs cat > release/dtb
-          find mod_out -name "*.ko" -exec cp {} release/ \;
-          cp kernel/out/Module.symvers release/ 2>/dev/null || true
-          cp kernel/out/.config release/config.txt 2>/dev/null || true
-          ls -lh release/
-          tail -c 40 release/wlan.ko | grep -ao "Module signature appended" || echo "No sig (SIG_FORCE disabled)"
+          GSPCA_KO=$(find out mod_out -type f -name "gspca_main.ko" | head -n 1)
+          if [ -n "$GSPCA_KO" ]; then
+            cp -f "$GSPCA_KO" dist/gspca_main.ko
+            echo "Copied GSPCA module: $GSPCA_KO"
+          fi
 
-      - name: Upload Artifacts
+          # যাচাই: vermagic ও সাইজ প্রিন্ট করা
+          ls -lh dist/
+          modinfo dist/wlan.ko | grep -E "filename|vermagic|intree|depends" || true
+
+          cd dist && zip -r "../${KERNEL_NAME}.zip" .
+
+      - name: Upload Kernel Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OP7T-17.0-JIHAD-Kernel
-          path: release/
+          name: OP7T-17.0-JIHAD-Kernel-latest
+          path: OP7T-17.0-JIHAD-Kernel.zip
+          retention-days: 7
