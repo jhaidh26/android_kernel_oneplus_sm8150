@@ -14,7 +14,7 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout Kernel Source
@@ -30,14 +30,16 @@ jobs:
             bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
             git kmod libelf-dev libncurses5-dev libssl-dev llvm lld make python3 rsync unzip zip
 
-      - name: Download Neutron Clang
+      - name: Download Neutron Clang (with GLIBC Fallback)
         run: |
           set -e
           mkdir -p "$HOME/toolchains/neutron-clang"
           cd "$HOME/toolchains/neutron-clang"
           curl -fsSL "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
           chmod +x antman
-          ./antman -S=latest
+          ./antman -S=latest || ./antman -S=05012024
+          export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
+          clang --version
 
       - name: Auto-Detect Defconfig, Clean & Configure
         run: |
@@ -45,7 +47,6 @@ jobs:
           export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
           rm -rf out mod_out dist
 
-          # রিপোর ভেতর থেকে OnePlus 7T / sm8150 defconfig অটো খুঁজে নেওয়া
           DEFCONFIG=""
           for cand in \
             "hotdogb_defconfig" \
@@ -74,7 +75,6 @@ jobs:
             KBUILD_BUILD_USER="$KBUILD_BUILD_USER" KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
             "$DEFCONFIG"
 
-          # vermagic সেট করা এবং modversions CRC mismatch বন্ধ করা
           scripts/config --file out/.config \
             --set-str CONFIG_LOCALVERSION "$LOCALVERSION" \
             --disable CONFIG_LOCALVERSION_AUTO \
@@ -114,12 +114,10 @@ jobs:
             INSTALL_MOD_STRIP=1 \
             modules_install
 
-          # Kernel Image.gz & DTB/DTBO
           cp -f out/arch/arm64/boot/Image.gz dist/Image.gz
           find out/arch/arm64/boot/dts -name "*.dtb" -exec cp -f {} dist/ \; 2>/dev/null || true
           find out/arch/arm64/boot/dts -name "dtbo*.img" -exec cp -f {} dist/ \; 2>/dev/null || true
 
-          # qca_cld3_wlan.ko / wlan.ko & gspca_main.ko
           WLAN_KO=$(find mod_out out -type f \( -name "qca_cld3_wlan.ko" -o -name "wlan.ko" \) | head -n 1)
           test -n "$WLAN_KO"
           cp -f "$WLAN_KO" dist/wlan.ko
@@ -131,10 +129,8 @@ jobs:
             cp -f "$GSPCA_KO" dist/modules/gspca_main.ko
           fi
 
-          # সব মডিউলও ব্যাকআপ হিসেবে রাখা
           find mod_out -type f -name "*.ko" -exec cp -f {} dist/modules/ \; 2>/dev/null || true
 
-          # Build info & vermagic check
           {
             echo "KERNEL_NAME=${KERNEL_NAME}"
             echo "BUILD_USER=${KBUILD_BUILD_USER}"
