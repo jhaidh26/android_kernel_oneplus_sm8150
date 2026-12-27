@@ -1,14 +1,15 @@
-name: Build OP7T-17.0-JIHAD-Kernel
+name: Build OP7T-17.0-JIHAD-Kernel (A-Z)
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, android-16, android-17, fourteen, fifteen, sixteen, seventeen ]
 
 env:
   KERNEL_NAME: "OP7T-17.0-JIHAD-Kernel"
+  KBUILD_BUILD_USER: "JIHAD"
+  KBUILD_BUILD_HOST: "hotdogb"
   LOCALVERSION: "-JIHAD-ColorOS17-OnePlus-7T"
-  DEFCONFIG: "sm8150-perf_defconfig"   # আপনার রিপোর আসল defconfig নাম এখানে বসান (যেমন: hotdogb_defconfig বা sm8150-perf_defconfig)
   ARCH: "arm64"
 
 jobs:
@@ -23,36 +24,71 @@ jobs:
 
       - name: Install Dependencies
         run: |
+          set -e
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
-            git libelf-dev libncurses5-dev libssl-dev llvm lld make python3 rsync unzip zip
+            git kmod libelf-dev libncurses5-dev libssl-dev llvm lld make python3 rsync unzip zip
 
       - name: Download Neutron Clang
         run: |
+          set -e
           mkdir -p "$HOME/toolchains/neutron-clang"
           cd "$HOME/toolchains/neutron-clang"
-          curl -LO "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
+          curl -fsSL "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
           chmod +x antman
           ./antman -S=latest
 
-      - name: Clean & Configure Kernel (Single Clean Build)
+      - name: Auto-Detect Defconfig, Clean & Configure
         run: |
+          set -e
           export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
           rm -rf out mod_out dist
 
-          make O=out ARCH=$ARCH CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 $DEFCONFIG
+          # রিপোর ভেতর থেকে OnePlus 7T / sm8150 defconfig অটো খুঁজে নেওয়া
+          DEFCONFIG=""
+          for cand in \
+            "hotdogb_defconfig" \
+            "vendor/hotdogb_defconfig" \
+            "oneplus_defconfig" \
+            "vendor/oneplus_defconfig" \
+            "sm8150-perf_defconfig" \
+            "vendor/sm8150-perf_defconfig"; do
+            if [ -f "arch/arm64/configs/$cand" ]; then
+              DEFCONFIG="$cand"
+              break
+            fi
+          done
 
-          # আপনার নামে vermagic সেট করা এবং modversions CRC মিসম্যাচ বন্ধ করা
+          if [ -z "$DEFCONFIG" ]; then
+            DEFCONFIG=$(ls arch/arm64/configs/*sm8150* arch/arm64/configs/*hotdog* arch/arm64/configs/*oneplus* 2>/dev/null | head -n 1 | xargs -r basename)
+          fi
+          if [ -z "$DEFCONFIG" ]; then
+            DEFCONFIG=$(ls arch/arm64/configs/*_defconfig 2>/dev/null | head -n 1 | xargs -r basename)
+          fi
+
+          echo "Using DEFCONFIG: $DEFCONFIG"
+          test -n "$DEFCONFIG"
+
+          make O=out ARCH=$ARCH CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 \
+            KBUILD_BUILD_USER="$KBUILD_BUILD_USER" KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
+            "$DEFCONFIG"
+
+          # vermagic সেট করা এবং modversions CRC mismatch বন্ধ করা
           scripts/config --file out/.config \
             --set-str CONFIG_LOCALVERSION "$LOCALVERSION" \
             --disable CONFIG_LOCALVERSION_AUTO \
-            --disable CONFIG_MODVERSIONS
+            --disable CONFIG_MODVERSIONS \
+            --enable CONFIG_MODULES \
+            --enable CONFIG_MODULE_UNLOAD
 
-          make O=out ARCH=$ARCH CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 olddefconfig
+          make O=out ARCH=$ARCH CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 \
+            KBUILD_BUILD_USER="$KBUILD_BUILD_USER" KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
+            olddefconfig
 
-      - name: Build Image.gz, DTBs, and Modules Together
+      - name: Build Image.gz, DTBs, DTBO & All Modules Together
         run: |
+          set -e
           export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
           make -j$(nproc) O=out \
             ARCH=$ARCH \
@@ -62,12 +98,15 @@ jobs:
             LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KBUILD_BUILD_USER="$KBUILD_BUILD_USER" \
+            KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
             Image.gz dtbs modules
 
-      - name: Install & Collect Modules + Images into dist/
+      - name: Collect All Artifacts & Verify vermagic
         run: |
+          set -e
           export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
-          mkdir -p mod_out dist
+          mkdir -p mod_out dist/modules
 
           make -j$(nproc) O=out \
             ARCH=$ARCH \
@@ -75,35 +114,43 @@ jobs:
             INSTALL_MOD_STRIP=1 \
             modules_install
 
-          # মূল কার্নেল ইমেজ ও dtb কপি
+          # Kernel Image.gz & DTB/DTBO
           cp -f out/arch/arm64/boot/Image.gz dist/Image.gz
           find out/arch/arm64/boot/dts -name "*.dtb" -exec cp -f {} dist/ \; 2>/dev/null || true
+          find out/arch/arm64/boot/dts -name "dtbo*.img" -exec cp -f {} dist/ \; 2>/dev/null || true
 
-          # qca_cld3_wlan.ko / wlan.ko এবং gspca_main.ko কপি (একই বিল্ড থেকে)
-          WLAN_KO=$(find out mod_out -type f \( -name "qca_cld3_wlan.ko" -o -name "wlan.ko" \) | head -n 1)
-          if [ -n "$WLAN_KO" ]; then
-            cp -f "$WLAN_KO" dist/wlan.ko
-            echo "Copied WLAN module: $WLAN_KO"
-          else
-            echo "ERROR: wlan.ko / qca_cld3_wlan.ko not found!"
-            exit 1
-          fi
+          # qca_cld3_wlan.ko / wlan.ko & gspca_main.ko
+          WLAN_KO=$(find mod_out out -type f \( -name "qca_cld3_wlan.ko" -o -name "wlan.ko" \) | head -n 1)
+          test -n "$WLAN_KO"
+          cp -f "$WLAN_KO" dist/wlan.ko
+          cp -f "$WLAN_KO" dist/modules/qca_cld3_wlan.ko
 
-          GSPCA_KO=$(find out mod_out -type f -name "gspca_main.ko" | head -n 1)
+          GSPCA_KO=$(find mod_out out -type f -name "gspca_main.ko" | head -n 1 || true)
           if [ -n "$GSPCA_KO" ]; then
             cp -f "$GSPCA_KO" dist/gspca_main.ko
-            echo "Copied GSPCA module: $GSPCA_KO"
+            cp -f "$GSPCA_KO" dist/modules/gspca_main.ko
           fi
 
-          # যাচাই: vermagic ও সাইজ প্রিন্ট করা
-          ls -lh dist/
-          modinfo dist/wlan.ko | grep -E "filename|vermagic|intree|depends" || true
+          # সব মডিউলও ব্যাকআপ হিসেবে রাখা
+          find mod_out -type f -name "*.ko" -exec cp -f {} dist/modules/ \; 2>/dev/null || true
 
-          cd dist && zip -r "../${KERNEL_NAME}.zip" .
+          # Build info & vermagic check
+          {
+            echo "KERNEL_NAME=${KERNEL_NAME}"
+            echo "BUILD_USER=${KBUILD_BUILD_USER}"
+            echo "BUILD_HOST=${KBUILD_BUILD_HOST}"
+            echo "LOCALVERSION=${LOCALVERSION}"
+            echo "MODVERSIONS=disabled"
+            echo "--- modinfo wlan.ko ---"
+            modinfo dist/wlan.ko | grep -E "filename|vermagic|intree|depends" || true
+          } | tee dist/BUILD_INFO.txt
 
-      - name: Upload Kernel Artifact
+          ls -lh dist/ dist/modules/
+          cd dist && zip -r "../${KERNEL_NAME}-latest.zip" .
+
+      - name: Upload Ready Zip Artifact
         uses: actions/upload-artifact@v4
         with:
           name: OP7T-17.0-JIHAD-Kernel-latest
-          path: OP7T-17.0-JIHAD-Kernel.zip
-          retention-days: 7
+          path: OP7T-17.0-JIHAD-Kernel-latest.zip
+          retention-days: 14
