@@ -1,4 +1,4 @@
-name: Build OnePlus 7T Kernel (17.0 Default)
+name: Build OnePlus 7T Kernel (JIHAD 17.0)
 
 on:
   workflow_dispatch:
@@ -7,14 +7,15 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout My Fork
+        uses: actions/checkout@v4
+        with:
+          path: kernel
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio zip zstd libarchive-tools patchelf device-tree-compiler curl git python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
-
-      - name: Clone crDroid 17.0 Kernel Source
-        run: |
-          git clone --depth=1 -b 17.0 https://github.com/crdroidandroid/android_kernel_oneplus_sm8150.git kernel
 
       - name: Download Neutron Clang
         run: |
@@ -27,6 +28,8 @@ jobs:
       - name: Build Kernel & Modules
         run: |
           export PATH="$PWD/clang/bin:$PATH"
+          export KBUILD_BUILD_USER="dev-JIHAD"
+          export KBUILD_BUILD_HOST="hotdogb"
           cd kernel
           if [ ! -f scripts/min-tool-version.sh ]; then
             printf '#!/bin/sh\ncase "$1" in\nbinutils) echo 2.25.0 ;;\ngcc) echo 5.1.0 ;;\nllvm) echo 11.0.0 ;;\nesac\n' > scripts/min-tool-version.sh
@@ -36,6 +39,7 @@ jobs:
           make $MAKE_ARGS vendor/sm8150-perf_defconfig
           ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/oplus.config
           make $MAKE_ARGS olddefconfig
+          grep LOCALVERSION out/.config
           make -j$(nproc) $MAKE_ARGS Image.gz dtbs modules
 
       - name: Collect Output Files
@@ -50,5 +54,5 @@ jobs:
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: OP7T-17.0-Kernel-Default
+          name: OP7T-17.0-JIHAD-Kernel
           path: release/
