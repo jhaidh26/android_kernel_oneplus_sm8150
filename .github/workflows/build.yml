@@ -32,7 +32,7 @@ jobs:
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/clang/bin:$PATH"
           cat > "$HOME/mk.sh" <<'EOF'
-          exec make O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
+          exec make O=out ARCH=arm64 CC=clang LD=ld.lld CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             HOSTCFLAGS="-O2 -fcommon" KCFLAGS="-Wno-error" "$@"
           EOF
