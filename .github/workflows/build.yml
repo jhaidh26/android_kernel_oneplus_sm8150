@@ -1,158 +1,122 @@
-name: Build OP7T-17.0-JIHAD-Kernel (A-Z)
+name: Build OnePlus 7T Kernel
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main, master, android-16, android-17, fourteen, fifteen, sixteen, seventeen ]
-
-env:
-  KERNEL_NAME: "OP7T-17.0-JIHAD-Kernel"
-  KBUILD_BUILD_USER: "JIHAD"
-  KBUILD_BUILD_HOST: "hotdogb"
-  LOCALVERSION: "-JIHAD-ColorOS17-OnePlus-7T"
-  ARCH: "arm64"
+    inputs:
+      defconfig:
+        description: "Used only if phone.config is not in the repo"
+        required: true
+        default: "vendor/sm8150-perf_defconfig"
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
-
+    runs-on: ubuntu-22.04
+    env:
+      DEFCONFIG: ${{ inputs.defconfig }}
     steps:
-      - name: Checkout Kernel Source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          submodules: recursive
 
-      - name: Install Dependencies
+      - name: Install packages
         run: |
-          set -e
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
-            git kmod libelf-dev libncurses5-dev libssl-dev llvm lld make python3 rsync unzip zip
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio zip python2 python3
+          sudo ln -sf /usr/bin/python2 /usr/local/bin/python
 
-      - name: Download Neutron Clang (with GLIBC Fallback)
+      - name: Get toolchain
+        run: git clone --depth=1 https://github.com/kdrag0n/proton-clang.git "$HOME/clang"
+
+      - name: Configure
         run: |
-          set -e
-          mkdir -p "$HOME/toolchains/neutron-clang"
-          cd "$HOME/toolchains/neutron-clang"
-          curl -fsSL "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
-          chmod +x antman
-          ./antman -S=latest || ./antman -S=05012024
-          export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
-          clang --version
-
-      - name: Auto-Detect Defconfig, Clean & Configure
-        run: |
-          set -e
-          export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
-          rm -rf out mod_out dist build.log
-
-          DEFCONFIG=""
-          for cand in \
-            "hotdogb_defconfig" \
-            "vendor/hotdogb_defconfig" \
-            "oneplus_defconfig" \
-            "vendor/oneplus_defconfig" \
-            "sm8150-perf_defconfig" \
-            "vendor/sm8150-perf_defconfig"; do
-            if [ -f "arch/arm64/configs/$cand" ]; then
-              DEFCONFIG="$cand"
-              break
-            fi
-          done
-
-          if [ -z "$DEFCONFIG" ]; then
-            DEFCONFIG=$(ls arch/arm64/configs/*sm8150* arch/arm64/configs/*hotdog* arch/arm64/configs/*oneplus* 2>/dev/null | head -n 1 | xargs -r basename)
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/clang/bin:$PATH"
+          cat > "$HOME/mk.sh" <<'EOF'
+          exec make O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            HOSTCFLAGS="-O2 -fcommon" KCFLAGS="-Wno-error" "$@"
+          EOF
+          mkdir -p out
+          if [ -f phone.config ]; then
+            cp phone.config out/.config
+            echo "Using phone.config"
+          else
+            echo "::warning::phone.config not found, Wi-Fi may not match your ROM"
+            bash "$HOME/mk.sh" "$DEFCONFIG"
           fi
-          if [ -z "$DEFCONFIG" ]; then
-            DEFCONFIG=$(ls arch/arm64/configs/*_defconfig 2>/dev/null | head -n 1 | xargs -r basename)
+          bash "$HOME/mk.sh" olddefconfig
+          if ! grep -qE '^CONFIG_QCA_CLD_WLAN=[ym]' out/.config; then
+            echo "::error::Wi-Fi driver is not enabled (check drivers/staging/qcacld-3.0)"
+            exit 1
           fi
 
-          echo "Using DEFCONFIG: $DEFCONFIG"
-          test -n "$DEFCONFIG"
-
-          make O=out ARCH=$ARCH CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 \
-            KBUILD_BUILD_USER="$KBUILD_BUILD_USER" KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
-            "$DEFCONFIG"
-
-          scripts/config --file out/.config \
-            --set-str CONFIG_LOCALVERSION "$LOCALVERSION" \
-            --disable CONFIG_LOCALVERSION_AUTO \
-            --disable CONFIG_MODVERSIONS \
-            --enable CONFIG_MODULES \
-            --enable CONFIG_MODULE_UNLOAD
-
-          make O=out ARCH=$ARCH CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 \
-            KBUILD_BUILD_USER="$KBUILD_BUILD_USER" KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
-            olddefconfig
-
-      - name: Build Image.gz, DTBs, DTBO & All Modules Together
+      - name: Build kernel and modules
         run: |
           set -o pipefail
-          export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
-          make -j$(nproc) O=out \
-            ARCH=$ARCH \
-            CC=clang \
-            LD=ld.lld \
-            LLVM=1 \
-            LLVM_IAS=1 \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            KCFLAGS="-Wno-error" \
-            KBUILD_BUILD_USER="$KBUILD_BUILD_USER" \
-            KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
-            Image.gz dtbs modules 2>&1 | tee build.log || {
-              echo "================ EXACT ERRORS ================"
-              grep -iE "error:|undefined reference|ld\.lld: error|fatal error|FAILED" build.log | tail -n 50 || tail -n 50 build.log
-              echo "=============================================="
-              exit 1
-            }
+          T="Image.gz"
+          if grep -q '=m$' out/.config; then T="$T modules"; fi
+          bash "$HOME/mk.sh" -j"$(nproc)" $T 2>&1 | tee build.log
 
-      - name: Collect All Artifacts & Verify vermagic
+      - name: Build DTBs
+        id: dtbs
+        continue-on-error: true
         run: |
-          set -e
-          export PATH="$HOME/toolchains/neutron-clang/bin:$PATH"
-          mkdir -p mod_out dist/modules
+          set -o pipefail
+          bash "$HOME/mk.sh" -j"$(nproc)" dtbs 2>&1 | tee dtbs.log
 
-          make -j$(nproc) O=out \
-            ARCH=$ARCH \
-            INSTALL_MOD_PATH="$(pwd)/mod_out" \
-            INSTALL_MOD_STRIP=1 \
-            modules_install
+      - name: Show DTS error
+        if: steps.dtbs.outcome == 'failure'
+        run: |
+          echo "::warning::DTB build failed. The zip keeps the phone's own DTB."
+          grep -nE 'Error|error' dtbs.log | head -30 || true
+          sed -n '1,35p' arch/arm64/boot/dts/18821/pm8150.dtsi || true
 
-          cp -f out/arch/arm64/boot/Image.gz dist/Image.gz
-          find out/arch/arm64/boot/dts -name "*.dtb" -exec cp -f {} dist/ \; 2>/dev/null || true
-          find out/arch/arm64/boot/dts -name "dtbo*.img" -exec cp -f {} dist/ \; 2>/dev/null || true
+      - name: Show kernel errors
+        if: failure()
+        run: grep -nE -B3 'error:|Error [0-9]|undefined reference' build.log | head -80 || true
 
-          WLAN_KO=$(find mod_out out -type f \( -name "qca_cld3_wlan.ko" -o -name "wlan.ko" \) | head -n 1)
-          test -n "$WLAN_KO"
-          cp -f "$WLAN_KO" dist/wlan.ko
-          cp -f "$WLAN_KO" dist/modules/qca_cld3_wlan.ko
-
-          GSPCA_KO=$(find mod_out out -type f -name "gspca_main.ko" | head -n 1 || true)
-          if [ -n "$GSPCA_KO" ]; then
-            cp -f "$GSPCA_KO" dist/gspca_main.ko
-            cp -f "$GSPCA_KO" dist/modules/gspca_main.ko
+      - name: Make flashable zip
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
+          cp out/arch/arm64/boot/Image.gz ak3/
+          MODULES=0
+          DIR=ak3/modules/vendor/lib/modules
+          if [ -n "$(find out -name '*.ko' -print -quit)" ]; then
+            MODULES=1
+            mkdir -p "$DIR"
+            find out -name '*.ko' -exec cp {} "$DIR/" \;
+            if [ -f "$DIR/wlan.ko" ]; then mv "$DIR/wlan.ko" "$DIR/qca_cld3_wlan.ko"; fi
+            ls "$DIR"
           fi
+          cat > ak3/anykernel.sh <<EOF
+          properties() { '
+          kernel.string=OnePlus 7T custom kernel
+          do.devicecheck=1
+          do.modules=$MODULES
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=OnePlus7T
+          device.name2=hotdogb
+          '; }
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+          . tools/ak3-core.sh;
+          split_boot;
+          flash_boot;
+          EOF
+          rm -rf ak3/.git ak3/.github ak3/README.md
 
-          find mod_out -type f -name "*.ko" -exec cp -f {} dist/modules/ \; 2>/dev/null || true
-
-          {
-            echo "KERNEL_NAME=${KERNEL_NAME}"
-            echo "BUILD_USER=${KBUILD_BUILD_USER}"
-            echo "BUILD_HOST=${KBUILD_BUILD_HOST}"
-            echo "LOCALVERSION=${LOCALVERSION}"
-            echo "MODVERSIONS=disabled"
-            echo "--- modinfo wlan.ko ---"
-            modinfo dist/wlan.ko | grep -E "filename|vermagic|intree|depends" || true
-          } | tee dist/BUILD_INFO.txt
-
-          ls -lh dist/ dist/modules/
-          cd dist && zip -r "../${KERNEL_NAME}-latest.zip" .
-
-      - name: Upload Ready Zip Artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: OP7T-17.0-JIHAD-Kernel-latest
-          path: OP7T-17.0-JIHAD-Kernel-latest.zip
-          retention-days: 14
+          name: OP7T-kernel-AnyKernel3
+          path: ak3/
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: "*.log"
+          if-no-files-found: ignore
